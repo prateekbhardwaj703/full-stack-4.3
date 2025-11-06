@@ -1,0 +1,96 @@
+// server.js
+// Concurrent Ticket Booking System with Seat Locking and Confirmation
+// Node.js + Express.js single-file demo
+// Run:
+//   npm init -y
+//   npm install express cors
+//   node server.js
+
+const express = require('express');
+const cors = require('cors');
+const app = express();
+const PORT = process.env.PORT || 3001;
+
+app.use(cors());
+app.use(express.json());
+
+// In-memory seats store
+// seat object: { id: string, status: 'available'|'locked'|'booked', lock: { userId: string, expiresAt: number, timer: Timeout } | null }
+const seats = new Map();
+const DEFAULT_LOCK_TTL_MS = 60 * 1000; // 1 minute
+
+// helper: create seats for an event
+function createSeats(rows = 5, cols = 8) {
+  seats.clear();
+  for (let r = 0; r < rows; r++) {
+    for (let c = 1; c <= cols; c++) {
+      const id = String.fromCharCode(65 + r) + c; // e.g. A1, A2...
+      seats.set(id, { id, status: 'available', lock: null });
+    }
+  }
+}
+
+// cleanup helper: release lock when TTL expires
+function scheduleLockExpiration(seatId, ttl) {
+  const seat = seats.get(seatId);
+  if (!seat || !seat.lock) return;
+  const timer = setTimeout(() => {
+    // Only clear if lock still present and not booked
+    const current = seats.get(seatId);
+    if (!current) return;
+    if (current.status === 'locked') {
+      console.log(`Lock expired for seat ${seatId} (user ${current.lock.userId})`);
+      current.status = 'available';
+      current.lock = null;
+      seats.set(seatId, current);
+    }
+  }, ttl);
+  return timer;
+}
+
+// Initialize default seats
+createSeats(6, 8);
+
+// GET / -> API info
+app.get('/', (req, res) => {
+  res.json({ message: 'Ticket Booking API', endpoints: ['/seats', '/seats/:id/lock', '/seats/:id/confirm'] });
+});
+
+// GET /seats - list all seats with status
+app.get('/seats', (req, res) => {
+  const all = Array.from(seats.values()).map(s => ({ id: s.id, status: s.status, lock: s.lock ? { userId: s.lock.userId, expiresAt: s.lock.expiresAt } : null }));
+  res.json(all);
+});
+
+// GET /seats/:id - get specific seat
+app.get('/seats/:id', (req, res) => {
+  const seatId = req.params.id.toUpperCase();
+  const seat = seats.get(seatId);
+  if (!seat) return res.status(404).json({ error: 'Seat not found' });
+  res.json({ id: seat.id, status: seat.status, lock: seat.lock ? { userId: seat.lock.userId, expiresAt: seat.lock.expiresAt } : null });
+});
+
+// POST /seats/:id/lock - lock a seat for a user
+// Body: { userId: 'user1', ttlMs?: 30000 }
+app.post('/seats/:id/lock', (req, res) => {
+  const seatId = req.params.id.toUpperCase();
+  const { userId, ttlMs } = req.body || {};
+  const ttl = typeof ttlMs === 'number' && ttlMs > 0 ? ttlMs : DEFAULT_LOCK_TTL_MS;
+
+  if (!userId) return res.status(400).json({ error: 'userId is required in body' });
+
+  const seat = seats.get(seatId);
+  if (!seat) return res.status(404).json({ error: 'Seat not found' });
+
+  // Atomic logic: check status and decide
+  if (seat.status === 'booked') return res.status(409).json({ error: 'Seat already booked' });
+  if (seat.status === 'locked') {
+    // If locked by same user, refresh TTL
+    if (seat.lock && seat.lock.userId === userId) {
+      clearTimeout(seat.lock.timer);
+      seat.lock.expiresAt = Date.now() + ttl;
+      seat.lock.timer = scheduleLockExpiration(seatId, ttl);
+      seats.set(seatId, seat);
+      return res.json({ message: 'Lock refreshed', seat: { id: seat.id, status: seat.status, lock: { userId: seat.lock.userId, expiresAt: seat.lock.expiresAt } } });
+    }
+    retu
